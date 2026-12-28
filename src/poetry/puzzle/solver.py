@@ -20,12 +20,14 @@ from poetry.puzzle.exceptions import OverrideNeededError
 from poetry.puzzle.exceptions import SolverProblemError
 from poetry.puzzle.provider import Indicator
 from poetry.puzzle.provider import Provider
+from poetry.puzzle.provider import get_override_marker
 
 
 if TYPE_CHECKING:
     from collections.abc import Collection
     from collections.abc import Iterator
     from collections.abc import Sequence
+    from typing import Self
 
     from cleo.io.io import IO
     from packaging.utils import NormalizedName
@@ -34,7 +36,6 @@ if TYPE_CHECKING:
     from poetry.core.packages.package import Package
     from poetry.core.packages.project_package import ProjectPackage
     from poetry.core.version.markers import BaseMarker
-    from typing_extensions import Self
 
     from poetry.puzzle.transaction import Transaction
     from poetry.repositories import RepositoryPool
@@ -480,10 +481,7 @@ def merge_override_packages(
         Package, list[tuple[Package, TransitivePackageInfo, BaseMarker]]
     ] = {}
     for override, o_packages in override_packages:
-        override_marker: BaseMarker = AnyMarker()
-        for deps in override.values():
-            for dep in deps.values():
-                override_marker = override_marker.intersect(dep.marker.without_extras())
+        override_marker = get_override_marker(override)
         override_marker = simplify_marker(override_marker, python_constraint)
         for package, info in o_packages.items():
             for group, marker in info.markers.items():

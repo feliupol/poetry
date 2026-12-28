@@ -339,6 +339,15 @@ The `debug info` command shows debug information about Poetry and your project's
 The `debug resolve` command helps when debugging dependency resolution issues. The command attempts to resolve your
 dependencies and list the chosen packages and versions.
 
+You can also pass one or more package names to resolve only those packages instead of your project's dependencies.
+
+#### Options
+
+* `--extras (-E)`: Extras to activate for the dependency. Only used when package names are passed.
+* `--python`: Python version(s) to use for resolution.
+* `--tree`: Display the dependency tree.
+* `--install`: Show what would be installed for the current system.
+
 ### debug tags
 
 The `debug tags` command is useful when you want to see the supported packaging tags for your project's active
@@ -534,6 +543,13 @@ To only install the project itself with no dependencies, use the `--only-root` f
 poetry install --only-root
 ```
 
+To only install the plugins the project requires (`tool.poetry.requires-plugins`),
+without its dependencies or the project itself, use the `--only-plugins` flag.
+
+```bash
+poetry install --only-plugins
+```
+
 See [Dependency groups]({{< relref "managing-dependencies#dependency-groups" >}}) for more information
 about dependency groups.
 
@@ -596,6 +612,7 @@ poetry install --compile
 * `--with`: The optional dependency groups to include.
 * `--only`: The only dependency groups to include.
 * `--only-root`: Install only the root project, exclude all dependencies.
+* `--only-plugins`: Install only the plugins the project requires, exclude its dependencies and the project itself (conflicts with `--no-plugins` and `--dry-run` and ignores most of the other options).
 * `--sync`: Synchronize the environment with the locked packages and the specified groups. (**Deprecated**, use `poetry sync` instead)
 * `--no-root`: Do not install the root package (your project).
 * `--no-directory`: Skip all directory path dependencies (including transitive ones).
@@ -1277,6 +1294,13 @@ To only install the project itself with no dependencies, use the `--only-root` f
 poetry sync --only-root
 ```
 
+To only install the plugins the project requires (`tool.poetry.requires-plugins`),
+without its dependencies or the project itself, use the `--only-plugins` flag.
+
+```bash
+poetry sync --only-plugins
+```
+
 See [Dependency groups]({{< relref "managing-dependencies#dependency-groups" >}}) for more information
 about dependency groups.
 
@@ -1337,6 +1361,7 @@ poetry sync --compile
 * `--with`: The optional dependency groups to include.
 * `--only`: The only dependency groups to include.
 * `--only-root`: Install only the root project, exclude all dependencies.
+* `--only-plugins`: Install only the plugins the project requires, exclude its dependencies and the project itself (conflicts with `--no-plugins` and `--dry-run` and ignores most of the other options).
 * `--no-root`: Do not install the root package (your project).
 * `--no-directory`: Skip all directory path dependencies (including transitive ones).
 * `--dry-run`: Output the operations but do not execute anything (implicitly enables `--verbose`).
@@ -1420,17 +1445,18 @@ If you would like to use semantic versioning for your project, please see
 
 The table below illustrates the effect of these rules with concrete examples.
 
-| rule       | before  | after   |
-| ---------- |---------|---------|
-| major      | 1.3.0   | 2.0.0   |
-| minor      | 2.1.4   | 2.2.0   |
-| patch      | 4.1.1   | 4.1.2   |
-| premajor   | 1.0.2   | 2.0.0a0 |
-| preminor   | 1.0.2   | 1.1.0a0 |
-| prepatch   | 1.0.2   | 1.0.3a0 |
-| prerelease | 1.0.2   | 1.0.3a0 |
-| prerelease | 1.0.3a0 | 1.0.3a1 |
-| prerelease | 1.0.3b0 | 1.0.3b1 |
+| rule       | before     | after   |
+| ---------- | ---------- | ------- |
+| major      | 1.3.0      | 2.0.0   |
+| minor      | 2.1.4      | 2.2.0   |
+| patch      | 4.1.1      | 4.1.2   |
+| premajor   | 1.0.2      | 2.0.0a0 |
+| preminor   | 1.0.2      | 1.1.0a0 |
+| prepatch   | 1.0.2      | 1.0.3a0 |
+| prerelease | 1.0.2      | 1.0.3a0 |
+| prerelease | 1.0.3a0    | 1.0.3a1 |
+| prerelease | 1.0.3b0    | 1.0.3b1 |
+| prerelease | 1.0.3.dev0 | 1.0.3a0 |
 
 The option `--next-phase` allows the increment of prerelease phase versions.
 

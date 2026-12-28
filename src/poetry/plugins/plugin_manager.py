@@ -5,14 +5,13 @@ import json
 import logging
 import shutil
 import sys
+import tomllib
 
 from functools import cached_property
 from importlib import metadata
 from pathlib import Path
 from site import addsitedir
 from typing import TYPE_CHECKING
-
-import tomlkit
 
 from poetry.core.packages.project_package import ProjectPackage
 
@@ -23,7 +22,6 @@ from poetry.plugins.application_plugin import ApplicationPlugin
 from poetry.plugins.plugin import Plugin
 from poetry.repositories.installed_repository import InstalledRepository
 from poetry.toml import TOMLFile
-from poetry.utils._compat import tomllib
 from poetry.utils.env import Env
 from poetry.utils.env import EnvManager
 
@@ -69,8 +67,10 @@ class PluginManager:
             addsitedir(str(plugin_path))
 
     @classmethod
-    def ensure_project_plugins(cls, poetry: Poetry, io: IO) -> None:
-        ProjectPluginCache(poetry, io).ensure_plugins()
+    def ensure_project_plugins(
+        cls, poetry: Poetry, io: IO, *, verbose: bool = False
+    ) -> None:
+        ProjectPluginCache(poetry, io).ensure_plugins(verbose=verbose)
 
     def load_plugins(self) -> None:
         plugin_entrypoints = self.get_plugin_entry_points()
@@ -132,8 +132,13 @@ class ProjectPluginCache:
             ).hexdigest(),
         }
 
-    def ensure_plugins(self) -> None:
+    def ensure_plugins(self, *, verbose: bool = False) -> None:
+        """
+        :param verbose: Whether to output a message even if there is nothing to do.
+        """
         from poetry.factory import Factory
+
+        verbose = verbose or self._io.is_debug()
 
         # parse project plugins
         plugins = []
@@ -152,10 +157,13 @@ class ProjectPluginCache:
                 )
                 self._io.write_line("")
                 shutil.rmtree(self._path)
+            elif verbose:
+                self._io.write_line("No project plugins defined.")
+                self._io.write_line("")
             return
 
         if self._is_fresh():
-            if self._io.is_debug():
+            if verbose:
                 self._io.write_line("The project's plugin cache is up to date.")
                 self._io.write_line("")
             return
@@ -183,7 +191,7 @@ class ProjectPluginCache:
             if plugin.marker.validate(poetry_env.marker_env)
         }
         if not relevant_plugins:
-            if self._io.is_debug():
+            if verbose:
                 self._io.write_line(
                     "No relevant project plugins for Poetry's environment defined."
                 )
@@ -298,12 +306,7 @@ class ProjectPluginCache:
     def _write_config(self) -> None:
         self._ensure_cache_directory()
 
-        document = tomlkit.document()
-
-        for key, value in self._config.items():
-            document[key] = value
-
-        TOMLFile(self._config_file).write(data=document)
+        TOMLFile(self._config_file).write(data=self._config)
 
     def _ensure_cache_directory(self) -> None:
         if self._path.exists():
