@@ -5,10 +5,12 @@ import os
 import platform
 import shutil
 import sys
+import threading
 
 from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING
+from weakref import WeakValueDictionary
 
 from installer import install
 from installer.destinations import SchemeDictionaryDestination
@@ -34,6 +36,24 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# Several wheels may contain the same file (e.g. the __init__.py of a
+# pkgutil-style namespace package). Since wheels are installed in parallel,
+# two threads may write such a file at the same time, which results in a file
+# with interleaved contents. Therefore, each file is written under a lock
+# that is specific to its path.
+_file_locks: WeakValueDictionary[str, threading.Lock] = WeakValueDictionary()
+_file_locks_lock = threading.Lock()
+
+
+def _file_lock(path: str) -> threading.Lock:
+    key = os.path.normcase(path)
+    with _file_locks_lock:
+        lock = _file_locks.get(key)
+        if lock is None:
+            lock = _file_locks[key] = threading.Lock()
+
+    return lock
+
 
 class WheelDestination(SchemeDictionaryDestination):
     def __init__(
@@ -41,7 +61,7 @@ class WheelDestination(SchemeDictionaryDestination):
         scheme_dict: dict[str, str],
         interpreter: str,
         script_kind: LauncherKind,
-        bytecode_optimization_levels: Collection[int],
+        bytecode_optimization_levels: Collection[int] = (),
         link_mode: LinkMode = LinkMode.COPY,
         store: UnpackedWheelStore | None = None,
         store_key: str | None = None,
@@ -60,6 +80,10 @@ class WheelDestination(SchemeDictionaryDestination):
     def _abspath_scheme_cache(self) -> dict[Scheme, str]:
         return {}
 
+    @cached_property
+    def _realpath_scheme_cache(self) -> dict[Scheme, str]:
+        return {}
+
     def _abspath_scheme_dir(self, scheme: Scheme) -> str:
         # The scheme directory is fixed per destination, so normalize it once
         # and cache it instead of recomputing os.path.abspath() for every
@@ -69,6 +93,16 @@ class WheelDestination(SchemeDictionaryDestination):
         if target_dir is None:
             target_dir = cache[scheme] = os.path.abspath(self.scheme_dict[scheme])
         return target_dir
+
+    def _realpath_scheme_dir(self, scheme: Scheme) -> str:
+        # Different schemes can point to the same directory through a symlink,
+        # e.g. platlib is lib64/... and lib64 is a symlink to lib on Fedora.
+        # Resolve the scheme directory once per scheme, not every file.
+        cache = self._realpath_scheme_cache
+        real_dir = cache.get(scheme)
+        if real_dir is None:
+            real_dir = cache[scheme] = os.path.realpath(self.scheme_dict[scheme])
+        return real_dir
 
     def write_to_fs(
         self,
@@ -129,27 +163,33 @@ class WheelDestination(SchemeDictionaryDestination):
             (".dist-info/RECORD", ".dist-info/direct_url.json", ".dist-info/.pth")
         ) or scheme == "scripts"
 
-        if (
-            self._store is not None
-            and self._link_mode is not LinkMode.COPY
-            and not force_copy
-        ):
-            assert self._store_key is not None
-            return self._store.write_file(
-                store_key=self._store_key,
-                path=path,
-                stream=stream,
-                target_path=target_path,
-                link_mode=self._link_mode,
-                is_executable=is_executable,
-                hash_algorithm=self.hash_algorithm,
-            )
+        # The lock must be the same for the same file, whichever scheme
+        # (and whichever spelling of its directory) the wheel installs it to.
+        lock_key = (
+            self._realpath_scheme_dir(scheme) + target_path_str[len(target_dir) :]
+        )
+        with _file_lock(lock_key):
+            if (
+                self._store is not None
+                and self._link_mode is not LinkMode.COPY
+                and not force_copy
+            ):
+                assert self._store_key is not None
+                return self._store.write_file(
+                    store_key=self._store_key,
+                    path=path,
+                    stream=stream,
+                    target_path=target_path,
+                    link_mode=self._link_mode,
+                    is_executable=is_executable,
+                    hash_algorithm=self.hash_algorithm,
+                )
 
-        with target_path.open("wb") as f:
-            hash_, size = copyfileobj_with_hashing(stream, f, self.hash_algorithm)
+            with target_path.open("wb") as f:
+                hash_, size = copyfileobj_with_hashing(stream, f, self.hash_algorithm)
 
-        if is_executable:
-            make_file_executable(target_path)
+            if is_executable:
+                make_file_executable(target_path)
 
         return RecordEntry(path, Hash(self.hash_algorithm, hash_), size)
 

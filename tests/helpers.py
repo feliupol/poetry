@@ -14,6 +14,10 @@ import keyring
 from poetry.core.packages.package import Package
 from poetry.core.packages.utils.link import Link
 from poetry.core.vcs.git import ParsedUrl
+from poetry.core.version.markers import AtomicMarkerUnion
+from poetry.core.version.markers import AtomicMultiMarker
+from poetry.core.version.markers import MarkerUnion
+from poetry.core.version.markers import MultiMarker
 
 from poetry.config.config import Config
 from poetry.console.application import Application
@@ -26,6 +30,7 @@ from poetry.utils.password_manager import PoetryKeyring
 
 
 if TYPE_CHECKING:
+    from collections.abc import Hashable
     from collections.abc import Iterator
     from collections.abc import Mapping
     from typing import Any
@@ -35,9 +40,10 @@ if TYPE_CHECKING:
     from keyring.backend import KeyringBackend
     from poetry.core.constraints.version import Version
     from poetry.core.packages.dependency import Dependency
+    from poetry.core.version.markers import BaseMarker
     from pytest_mock import MockerFixture
     from requests import PreparedRequest
-    from tomlkit.toml_document import TOMLDocument
+    from tomlrt import Document
 
     from poetry.installation.operations.operation import Operation
     from poetry.poetry import Poetry
@@ -77,6 +83,26 @@ def get_dependency(
     constraint["allow-prereleases"] = allows_prereleases
 
     return Factory.create_dependency(name, constraint or "*", groups=groups)
+
+
+def get_marker_structure(marker: BaseMarker) -> Hashable:
+    """Get a representation of the marker that ignores the order of operands."""
+    if isinstance(marker, (AtomicMultiMarker, AtomicMarkerUnion)):
+        marker = marker.expand()
+
+    if not isinstance(marker, (MultiMarker, MarkerUnion)):
+        return marker
+
+    # Expanding a nested atomic marker may result in an operand of the same type
+    # as the marker itself. Thus, we have to flatten such operands.
+    operands: set[Hashable] = set()
+    for operand in marker.markers:
+        structure = get_marker_structure(operand)
+        if isinstance(structure, tuple) and structure[0] is type(marker):
+            operands |= structure[1]
+        else:
+            operands.add(structure)
+    return type(marker), frozenset(operands)
 
 
 def copy_path(source: Path, dest: Path) -> None:
@@ -210,7 +236,7 @@ class DummyLocker(Locker):
     def is_fresh(self) -> bool:
         return True
 
-    def _write_lock_data(self, data: TOMLDocument) -> None:
+    def _write_lock_data(self, data: Document) -> None:
         if self._write:
             super()._write_lock_data(data)
             self._locked = True
