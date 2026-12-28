@@ -3,7 +3,6 @@ from __future__ import annotations
 import logging
 import os
 import platform
-import shutil
 import sys
 
 from functools import cached_property
@@ -184,18 +183,33 @@ class WheelInstaller:
     def install(self, wheel: Path, content_hash: str | None = None) -> None:
         from poetry.installation.unpacked_wheel_store import UnpackedWheelStore
 
-        store: UnpackedWheelStore | None = None
         if self._link_mode is not LinkMode.COPY and content_hash is not None:
             cache_base = self._cache_dir or (self._env.path / ".." / ".." / "cache").resolve()
             store = UnpackedWheelStore(cache_base)
 
-            # Remove incomplete entries (missing .extracted marker).
-            # Handles crash and concurrent-extraction recovery.
-            if not store.is_extracted(content_hash):
-                store_path = store.get_store_path(content_hash)
-                if store_path.exists():
-                    shutil.rmtree(store_path, ignore_errors=True)
+            if store.is_extracted(content_hash):
+                self._install(wheel, store, content_hash)
+                return
 
+            # Another installation may be unpacking the same wheel right now,
+            # so unpack into a private entry and publish it when it is complete.
+            staging_key = store.create_staging_key()
+            try:
+                self._install(wheel, store, staging_key)
+            except BaseException:
+                store.discard(staging_key)
+                raise
+            store.publish(staging_key, content_hash)
+            return
+
+        self._install(wheel)
+
+    def _install(
+        self,
+        wheel: Path,
+        store: UnpackedWheelStore | None = None,
+        store_key: str | None = None,
+    ) -> None:
         with WheelFile.open(wheel) as source:
             try:
                 # Content validation is temporarily disabled because of
@@ -216,7 +230,7 @@ class WheelInstaller:
                 bytecode_optimization_levels=self._bytecode_optimization_levels,
                 link_mode=self._link_mode,
                 store=store,
-                store_key=content_hash,
+                store_key=store_key,
             )
 
             install(
@@ -227,6 +241,3 @@ class WheelInstaller:
                     "INSTALLER": f"Poetry {__version__}".encode(),
                 },
             )
-
-        if store is not None and content_hash is not None:
-            store.mark_extracted(content_hash)

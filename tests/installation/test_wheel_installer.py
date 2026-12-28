@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import contextlib
 import re
 
 from pathlib import Path
 from typing import TYPE_CHECKING
+from typing import Any
 
 import pytest
 
@@ -14,10 +16,12 @@ from poetry.installation.wheel_installer import WheelInstaller
 from poetry.utils._compat import WINDOWS
 from poetry.utils.env import MockEnv
 from poetry.utils.filesystem import LinkMode
+from poetry.utils.filesystem import link_or_copy
 
 
 if TYPE_CHECKING:
     from pytest import TempPathFactory
+    from pytest_mock import MockerFixture
 
     from tests.types import FixtureDirGetter
 
@@ -246,6 +250,74 @@ def test_hardlink_incomplete_entry_recovered(tmp_path: Path, demo_wheel: Path) -
     assert (entry / ".extracted").exists()
     assert not (entry / "some_leftover.txt").exists()
     assert (entry / "demo" / "__init__.py").exists()
+
+
+@pytest.mark.parametrize("second_completes", [True, False])
+def test_hardlink_parallel_installations_of_same_wheel(
+    tmp_path: Path, demo_wheel: Path, mocker: MockerFixture, second_completes: bool
+) -> None:
+    """A second installation starts while the first one is still unpacking."""
+    env_a = MockEnv(path=tmp_path / "env_a")
+    env_b = MockEnv(path=tmp_path / "env_b")
+    cache_dir = tmp_path / "cache"
+    installer_a = WheelInstaller(
+        env_a, link_mode=LinkMode.HARDLINK, cache_dir=cache_dir
+    )
+    installer_b = WheelInstaller(
+        env_b, link_mode=LinkMode.HARDLINK, cache_dir=cache_dir
+    )
+    content_hash = "sha256:test_parallel"
+
+    started_b = False
+
+    def link_or_copy_interrupted(src: Path, dst: Path, **kwargs: Any) -> None:
+        nonlocal started_b
+        if started_b and not second_completes and dst.is_relative_to(env_b.path):
+            raise KeyboardInterrupt
+        # INSTALLER is one of the last files, so the entry is almost complete.
+        if not started_b and dst.name == "INSTALLER":
+            started_b = True
+            with (
+                contextlib.nullcontext()
+                if second_completes
+                else pytest.raises(KeyboardInterrupt)
+            ):
+                installer_b.install(demo_wheel, content_hash=content_hash)
+        link_or_copy(src, dst, **kwargs)
+
+    mocker.patch(
+        "poetry.installation.unpacked_wheel_store.link_or_copy",
+        side_effect=link_or_copy_interrupted,
+    )
+    installer_a.install(demo_wheel, content_hash=content_hash)
+
+    assert started_b
+    for env in (env_a, env_b) if second_completes else (env_a,):
+        purelib = Path(env.paths["purelib"])
+        assert (purelib / "demo" / "__init__.py").exists()
+        assert (purelib / "demo-0.1.0.dist-info" / "INSTALLER").exists()
+    entry = UnpackedWheelStore(cache_dir).get_store_path(content_hash)
+    assert (entry / ".extracted").exists()
+    assert (entry / "demo" / "__init__.py").exists()
+    assert list(entry.parent.glob(".staging-*")) == []
+
+
+def test_hardlink_failed_installation_leaves_no_store_entry(
+    tmp_path: Path, demo_wheel: Path, mocker: MockerFixture
+) -> None:
+    env = MockEnv(path=tmp_path / "env")
+    installer = WheelInstaller(
+        env, link_mode=LinkMode.HARDLINK, cache_dir=tmp_path / "cache"
+    )
+    mocker.patch(
+        "poetry.installation.unpacked_wheel_store.link_or_copy",
+        side_effect=OSError("disk full"),
+    )
+
+    with pytest.raises(OSError, match="disk full"):
+        installer.install(demo_wheel, content_hash="sha256:test_failed")
+
+    assert list(UnpackedWheelStore(tmp_path / "cache").list_entries()) == []
 
 
 def test_hardlink_no_store_without_hash(tmp_path: Path, demo_wheel: Path) -> None:

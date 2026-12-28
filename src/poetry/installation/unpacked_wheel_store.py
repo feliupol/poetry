@@ -4,6 +4,7 @@ import shutil
 
 from typing import TYPE_CHECKING
 from typing import BinaryIO
+from uuid import uuid4
 
 from installer.records import Hash
 from installer.records import RecordEntry
@@ -42,6 +43,43 @@ class UnpackedWheelStore:
     def mark_extracted(self, content_hash: str) -> None:
         self.get_store_path(content_hash).mkdir(parents=True, exist_ok=True)
         (self.get_store_path(content_hash) / ".extracted").touch()
+
+    def create_staging_key(self) -> str:
+        """
+        Return the key of a new entry that is private to one installation.
+
+        A wheel is unpacked under such a key and only gets its final key
+        once it is complete, see publish(). Therefore, parallel installations
+        that share the store never see each other's unfinished entries.
+        """
+        return f".staging-{uuid4().hex[:12]}"
+
+    def publish(self, staging_key: str, content_hash: str) -> None:
+        """
+        Move a completely unpacked staging entry to its final location.
+
+        Files that are already linked into an environment are not affected.
+        If the entry cannot be published, e.g. because a parallel installation
+        was faster, the staging entry is discarded.
+        """
+        self.mark_extracted(staging_key)
+        staging_path = self.get_store_path(staging_key)
+        store_path = self.get_store_path(content_hash)
+        try:
+            try:
+                staging_path.rename(store_path)
+            except OSError:
+                if self.is_extracted(content_hash):
+                    raise
+                # Entries are published with their marker, so an entry without one
+                # is a leftover of a crashed installation of an older version.
+                shutil.rmtree(store_path, ignore_errors=True)
+                staging_path.rename(store_path)
+        except OSError:
+            self.discard(staging_key)
+
+    def discard(self, key: str) -> None:
+        shutil.rmtree(self.get_store_path(key), ignore_errors=True)
 
     def write_file(
         self,
